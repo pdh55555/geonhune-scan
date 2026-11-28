@@ -42,7 +42,7 @@
 <script>
 // 이 페이지는 아이 정보·시트 주소·키를 갖지 않는다. 읽은 ISBN만 돌아갈 주소의 # 뒤에 붙여 넘긴다.
 const RET = new URLSearchParams(location.search).get('return') || '';
-const RET_OK = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(RET);
+const RET_OK = /^https:\/\/script\.google\.com\/(?:a\/[^/]+\/)?macros\/s\/[A-Za-z0-9_-]+\/(?:exec|dev)(?:\?[^#]*)?$/.test(RET);   // 구글 앱스 스크립트 주소(건후네 앱)로만 돌려보냄
 const KEY = 'geonhune-scan-list';
 let list = []; try { list = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) {}
 const $ = (id) => document.getElementById(id);
@@ -85,7 +85,7 @@ function got(raw) {
   list.push(isbn); save(); beep(); $('msg').textContent = isbn + ' 담음';
 }
 
-$('startBtn').onclick = async () => {
+async function startCam() {
   $('start').style.display = 'none';
   const v = $('v');
   try {
@@ -107,9 +107,11 @@ $('startBtn').onclick = async () => {
     $('msg').textContent = '카메라를 열 수 없습니다: ' + e.name + ' ' + e.message;
     $('start').style.display = 'flex';
   }
-};
+}
+$('startBtn').onclick = startCam;
 render();
-if (!RET_OK) $('msg').textContent = '건후네 앱의 [연속 스캔 열기] 버튼으로 들어와야 결과를 보낼 수 있습니다.';
+if (!RET_OK) $('msg').textContent = '건후네 앱의 [바코드 연속 스캔] 버튼으로 들어와야 결과를 보낼 수 있습니다. (받은 돌아갈 주소: ' + (RET ? RET.slice(0, 90) : '없음') + ')';
+else startCam();   // 열자마자 카메라 켜기(처음 한 번은 카메라 허용을 물음)
 </script>
 </body>
 </html>
