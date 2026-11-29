@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>건후네 바코드 스캔 v3</title>
+<title>바코드 연속 스캔 v4</title>
 <style>
   :root { --ink:#111827; --sub:#6b7280; --pri:#2563eb; --ok:#15803d; }
   * { box-sizing:border-box; }
@@ -36,13 +36,13 @@
   <div id="top"><span id="count">0권</span><button id="clear" style="border:0;background:none;color:#6b7280">모두 지우기</button></div>
   <p id="msg">책 뒤 바코드를 네모 안에 맞춰 주세요. 같은 책은 한 번만 담깁니다.</p>
   <ul id="list"></ul>
-  <button id="send" disabled>건후네로 보내기</button>
+  <button id="send" disabled>앱으로 보내기</button>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script>
 // 이 페이지는 아이 정보·시트 주소·키를 갖지 않는다. 읽은 ISBN만 돌아갈 주소의 # 뒤에 붙여 넘긴다.
 const RET = new URLSearchParams(location.search).get('return') || '';
-const RET_OK = /^https:\/\/script\.google\.com\/(?:a\/[^/]+\/)?macros\/s\/[A-Za-z0-9_-]+\/(?:exec|dev)(?:\?[^#]*)?$/.test(RET);   // 구글 앱스 스크립트 주소(건후네 앱)로만 돌려보냄
+const RET_OK = /^https:\/\/script\.google\.com\/(?:a\/[^/]+\/)?macros\/s\/[A-Za-z0-9_-]+\/(?:exec|dev)(?:\?[^#]*)?$/.test(RET);   // 구글 앱스 스크립트 주소(학습 앱)로만 돌려보냄
 const KEY = 'geonhune-scan-list';
 let list = []; try { list = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) {}
 const $ = (id) => document.getElementById(id);
@@ -58,7 +58,7 @@ function render() {
   $('count').textContent = list.length + '권';
   $('list').innerHTML = list.slice().reverse().map((x) => `<li><span>${x}</span><button data-x="${x}">빼기</button></li>`).join('');
   $('send').disabled = !list.length || !RET_OK;
-  $('send').textContent = RET_OK ? `건후네로 보내기 (${list.length}권)` : '건후네에서 열어야 보낼 수 있습니다';
+  $('send').textContent = RET_OK ? `앱으로 보내기 (${list.length}권)` : '앱에서 열어야 보낼 수 있습니다';
 }
 $('list').onclick = (e) => { const x = e.target.dataset.x; if (x) { list = list.filter((y) => y !== x); save(); } };
 $('clear').onclick = () => { if (confirm('담은 목록을 모두 지울까요?')) { list = []; save(); } };
@@ -110,7 +110,7 @@ async function startCam() {
 }
 $('startBtn').onclick = startCam;
 render();
-if (!RET_OK) $('msg').textContent = '건후네 앱의 [바코드 연속 스캔] 버튼으로 들어와야 결과를 보낼 수 있습니다. (받은 돌아갈 주소: ' + (RET ? RET.slice(0, 90) : '없음') + ')';
+if (!RET_OK) $('msg').textContent = '앱의 [바코드 연속 스캔] 버튼으로 들어와야 결과를 보낼 수 있습니다. (받은 돌아갈 주소: ' + (RET ? RET.slice(0, 90) : '없음') + ')';
 else startCam();   // 열자마자 카메라 켜기(처음 한 번은 카메라 허용을 물음)
 // 폰이 '누르기 전 카메라'를 막으면: 버튼이 아니라 화면 아무 곳이나 처음 누를 때 바로 켬
 document.addEventListener('pointerdown', function once() { if (!$('v').srcObject && RET_OK) startCam(); document.removeEventListener('pointerdown', once); }, { once: true });
