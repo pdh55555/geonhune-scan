@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>연속 스캐너</title>
+<title>건후네 바코드 스캔 v3</title>
 <style>
   :root { --ink:#111827; --sub:#6b7280; --pri:#2563eb; --ok:#15803d; }
   * { box-sizing:border-box; }
@@ -30,7 +30,7 @@
 <div id="wrap">
   <video id="v" playsinline muted></video>
   <div id="aim"></div><div id="flash"></div>
-  <div id="start"><button id="startBtn">카메라 켜기</button></div>
+  <div id="start"><button id="startBtn">화면을 누르면 카메라가 켜집니다</button></div>
 </div>
 <div id="panel">
   <div id="top"><span id="count">0권</span><button id="clear" style="border:0;background:none;color:#6b7280">모두 지우기</button></div>
@@ -112,6 +112,8 @@ $('startBtn').onclick = startCam;
 render();
 if (!RET_OK) $('msg').textContent = '건후네 앱의 [바코드 연속 스캔] 버튼으로 들어와야 결과를 보낼 수 있습니다. (받은 돌아갈 주소: ' + (RET ? RET.slice(0, 90) : '없음') + ')';
 else startCam();   // 열자마자 카메라 켜기(처음 한 번은 카메라 허용을 물음)
+// 폰이 '누르기 전 카메라'를 막으면: 버튼이 아니라 화면 아무 곳이나 처음 누를 때 바로 켬
+document.addEventListener('pointerdown', function once() { if (!$('v').srcObject && RET_OK) startCam(); document.removeEventListener('pointerdown', once); }, { once: true });
 </script>
 </body>
 </html>
