@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>바코드 연속 스캔 v5</title>
+<title>바코드 연속 스캔 v6</title>
 <style>
   :root { --ink:#111827; --sub:#6b7280; --pri:#2563eb; --ok:#15803d; }
   * { box-sizing:border-box; }
@@ -23,8 +23,8 @@
   #send:disabled { background:#9ca3af; }
   #msg { color:var(--sub); font-size:13px; padding:0 16px; }
   #start { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; }
-  #sound { position:absolute; left:50%; bottom:10px; transform:translateX(-50%); background:rgba(0,0,0,.65); color:#fff; border:1px solid rgba(255,255,255,.6); border-radius:20px; padding:8px 14px; font-size:14px; white-space:nowrap; }
-  #zoom { position:absolute; right:10px; top:10px; display:none; gap:6px; }
+  #sound { z-index:5; position:absolute; left:50%; bottom:10px; transform:translateX(-50%); background:rgba(0,0,0,.65); color:#fff; border:1px solid rgba(255,255,255,.6); border-radius:20px; padding:8px 14px; font-size:14px; white-space:nowrap; }
+  #zoom { z-index:5; position:absolute; right:10px; top:10px; display:none; gap:6px; }
   #zoom button { background:rgba(0,0,0,.55); color:#fff; border:1px solid rgba(255,255,255,.6); border-radius:16px; padding:6px 10px; font-size:14px; }
   #zoom button.on { background:#2563eb; border-color:#2563eb; }
   #start button { min-height:56px; padding:0 28px; border:0; border-radius:12px; background:var(--pri); color:#fff; font-size:18px; }
@@ -34,7 +34,7 @@
 <div id="wrap">
   <video id="v" playsinline muted></video>
   <div id="aim"></div><div id="flash"></div>
-  <button id="sound">🔔 한 번 눌러 소리·진동 켜기</button>
+  <button id="sound">🔔 한 번 눌러 소리·진동 켜기(시험)</button>
   <div id="zoom"></div>
   <div id="start"><button id="startBtn">화면을 누르면 카메라가 켜집니다</button></div>
 </div>
@@ -74,20 +74,38 @@ $('send').onclick = () => {
   location.href = url;
 };
 
-// 소리·진동: 폰은 사람이 화면을 한 번 누르기 전에는 소리·진동을 막는다 → 첫 터치 때 켜 둠(카메라는 자동으로 켜지므로 안내 버튼을 띄움)
-let ctx = null, armed = false;
+// 소리·진동: 폰은 사람이 화면을 한 번 누르기 전에는 소리·진동을 막는다 → 첫 터치 때 켜 둠.
+// v6: 소리는 WebAudio + <audio>(WAV 파일을 만들어 재생) 두 길로, 🔔 버튼은 계속 두고 누르면 소리·진동이 되는지 화면에 표시
+let ctx = null, armed = false, au = null;
+function wavBeep() {   // 0.18초 두 음 삑(8kHz 8bit WAV)
+  const sr = 8000, n = Math.floor(sr * 0.22), d = new Uint8Array(44 + n), v = new DataView(d.buffer);
+  const w = (o, str) => { for (let i = 0; i < str.length; i++) d[o + i] = str.charCodeAt(i); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true);
+  for (let i = 0; i < n; i++) { const t = i / sr, f = t < 0.1 ? 1320 : 1760, on = t < 0.09 || (t > 0.11 && t < 0.22); d[44 + i] = on ? (Math.sin(2 * Math.PI * f * t) > 0 ? 220 : 36) : 128; }
+  let b = ''; d.forEach((x) => { b += String.fromCharCode(x); });
+  return 'data:audio/wav;base64,' + btoa(b);
+}
 function arm() {
   try { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); if (ctx.state === 'suspended') ctx.resume(); } catch (e) {}
-  if (!armed && navigator.vibrate) { try { navigator.vibrate(1); } catch (e) {} }
-  armed = true; $('sound').style.display = 'none';
+  try { if (!au) { au = new Audio(wavBeep()); au.volume = 1; } } catch (e) {}
+  armed = true;
 }
-function tone(f, t0, d) { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'square'; o.frequency.value = f; g.gain.setValueAtTime(0.25, ctx.currentTime + t0); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t0 + d); o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t0); o.stop(ctx.currentTime + t0 + d); }
+function tone(f, t0, d) { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'square'; o.frequency.value = f; g.gain.setValueAtTime(0.3, ctx.currentTime + t0); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t0 + d); o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t0); o.stop(ctx.currentTime + t0 + d); }
+let lastSnd = '';
 function beep() {
-  try { if (ctx) { if (ctx.state === 'suspended') ctx.resume(); tone(1320, 0, 0.09); tone(1760, 0.1, 0.12); } } catch (e) {}
-  try { if (navigator.vibrate) navigator.vibrate([80, 40, 80]); } catch (e) {}
+  let snd = '없음', vib = '지원 안 함';
+  if (au) { try { au.currentTime = 0; const p = au.play(); snd = '재생'; if (p && p.catch) p.catch((e) => { lastSnd = '막힘(' + e.name + ')'; }); } catch (e) { snd = '오류'; } }
+  else if (ctx) { try { if (ctx.state === 'suspended') ctx.resume(); tone(1320, 0, 0.09); tone(1760, 0.1, 0.12); snd = 'WebAudio ' + ctx.state; } catch (e) { snd = '오류'; } }
+  try { if (navigator.vibrate) vib = navigator.vibrate([90, 50, 90]) ? '보냄' : '막힘'; } catch (e) { vib = '오류'; }
   $('flash').style.display = 'block'; setTimeout(() => $('flash').style.display = 'none', 200);
+  return { snd, vib };
 }
-$('sound').onclick = (e) => { e.stopPropagation(); arm(); beep(); };
+$('sound').onclick = (e) => {
+  e.stopPropagation(); arm(); lastSnd = ''; const r = beep();
+  $('sound').textContent = '🔔 시험';
+  setTimeout(() => { $('msg').textContent = `소리: ${lastSnd || r.snd} · 진동: ${r.vib}` + (r.vib === '막힘' || r.vib === '지원 안 함' ? ' (무음·방해금지·절전 모드면 진동이 막혀요)' : '') + ' · 소리가 작으면 음량 버튼(미디어 음량)을 올려 주세요'; }, 400);
+};
 let lastCode = '', lastAt = 0;
 function got(raw) {
   const isbn = validIsbn(raw);
