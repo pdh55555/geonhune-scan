@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>바코드 연속 스캔 v11</title>
+<title>바코드 연속 스캔 v12</title>
 <style>
   :root { --ink:#111827; --sub:#6b7280; --pri:#2563eb; --ok:#15803d; }
   * { box-sizing:border-box; }
@@ -168,7 +168,7 @@ function got(raw) {
 // 초점: ① 뒤쪽 '기본' 카메라(초광각·망원은 가까운 책에 초점이 안 맞음)를 고르고 ② 해상도를 높이고 ③ 연속 자동 초점을 켜고
 // ④ 확대(줌)가 되면 2배로 → 책을 조금 떨어뜨려도(초점 가능 거리) 바코드가 크게 보임 ⑤ 화면을 누르면 초점 다시 잡기
 let track = null, stream = null, devId = '', zoomSel = 0, camGen = 0, det = null, zr = null;
-const CKEY = 'geonhune-scan-cam';
+const CKEY = 'geonhune-scan-cam', DKEY = 'geonhune-scan-dev';
 // v10: 카메라 고르기·초점 거리 단추 없앰(뒤 '카메라 0' + 자동 초점이 가장 좋음). 예전에 고른 값은 지움
 try { localStorage.removeItem(CKEY); localStorage.removeItem('geonhune-scan-focus'); } catch (e) {}
 async function pickBack() {
@@ -176,22 +176,26 @@ async function pickBack() {
     const ds = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
     const back = ds.filter((d) => /back|rear|후면|environment/i.test(d.label));
     const main = back.find((d) => /\b0\b|camera2 0/i.test(d.label)) || back.find((d) => !/wide|ultra|tele|광각|망원/i.test(d.label)) || back[0];
-    return main ? main.deviceId : '';
-  } catch (e) { return ''; }
+    return main ? { id: main.deviceId, label: main.label } : {};
+  } catch (e) { return {}; }
 }
 async function openStream(quick) {
   const base = { width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] };
   const gum = (c) => navigator.mediaDevices.getUserMedia({ video: Object.assign(c, base), audio: false });
   let s = null;
-  if (quick && devId) { try { s = await gum({ deviceId: { exact: devId } }); } catch (e) { s = null; } }
+  if (!devId) { try { devId = localStorage.getItem(DKEY) || ''; } catch (e) { devId = ''; } }   // v12: 지난번 '카메라 0'으로 바로
+  if (devId) { try { s = await gum({ deviceId: { exact: devId } }); } catch (e) { s = null; devId = ''; } }
   if (!s) {
     s = await gum({ facingMode: { ideal: 'environment' } });
-    const id = await pickBack();   // 권한을 받은 뒤라야 카메라 이름이 보임
-    const cur = s.getVideoTracks()[0].getSettings().deviceId;
-    if (id && cur && id !== cur) {
-      try { const s2 = await gum({ deviceId: { exact: id } }); s.getTracks().forEach((t) => t.stop()); s = s2; } catch (e) {}
+    const m = await pickBack();   // 권한을 받은 뒤라야 카메라 이름이 보임
+    const tr = s.getVideoTracks()[0], cur = tr.getSettings().deviceId || '';
+    // v12: 열린 카메라가 '카메라 0'이 아니면 다시 엶. 전에는 폰이 열린 카메라 번호(deviceId)를 알려 주지 않으면 그대로 둬서
+    //      초점이 안 잡히는 '카메라 2'로 남았음(v9에서 카메라 0을 직접 누르면 됐던 이유)
+    if (m.id && cur !== m.id && tr.label !== m.label) {
+      try { const s2 = await gum({ deviceId: { exact: m.id } }); s.getTracks().forEach((t) => t.stop()); s = s2; } catch (e) {}
     }
-    devId = s.getVideoTracks()[0].getSettings().deviceId || id || '';
+    devId = s.getVideoTracks()[0].getSettings().deviceId || (s.getVideoTracks()[0].label === m.label ? m.id : '') || '';
+    try { if (devId) localStorage.setItem(DKEY, devId); } catch (e) {}
   }
   track = s.getVideoTracks()[0];
   const cap = track.getCapabilities ? track.getCapabilities() : {};
@@ -243,7 +247,7 @@ async function startCam(quiet) {
       zr.decodeFromStream(s, v, (res) => { if (res && gen === camGen) got(res.getText()); });
       if (!quiet) $('msg').textContent += ' (판독기: ZXing)';
     }
-    if (!quiet) { const st = track.getSettings ? track.getSettings() : {}; $('msg').textContent += ` · ${st.width || '?'}×${st.height || '?'}${st.focusMode ? ' · 초점 ' + st.focusMode + (st.focusDistance ? ' ' + Math.round(st.focusDistance * 100) + 'cm' : '') : ''}`; }
+    if (!quiet) { const st = track.getSettings ? track.getSettings() : {}; $('msg').textContent += ` · ${(track.label || '').replace(/,? ?facing back/i, '').replace('camera2 ', '카메라 ')} · ${st.width || '?'}×${st.height || '?'}${st.focusMode ? ' · 초점 ' + st.focusMode + (st.focusDistance ? ' ' + Math.round(st.focusDistance * 100) + 'cm' : '') : ''}`; }
   } catch (e) {
     if (gen !== camGen) return;
     $('msg').textContent = '카메라를 열 수 없습니다: ' + e.name + ' ' + e.message;
