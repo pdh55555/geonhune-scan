@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>바코드 연속 스캔 v6</title>
+<title>바코드 연속 스캔 v8</title>
 <style>
   :root { --ink:#111827; --sub:#6b7280; --pri:#2563eb; --ok:#15803d; }
   * { box-sizing:border-box; }
@@ -13,6 +13,9 @@
   video { width:100%; height:100%; object-fit:cover; }
   #aim { position:absolute; left:10%; right:10%; top:38%; height:24%; border:3px solid rgba(255,255,255,.85); border-radius:12px; }
   #flash { position:absolute; inset:0; background:rgba(21,128,61,.35); display:none; }
+  #freeze { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:none; }
+  #vib { border:1px solid #d1d5db; background:#fff; border-radius:16px; padding:5px 10px; font-size:13px; color:#374151; }
+  #vib.on { background:#ecfdf5; border-color:#15803d; color:#15803d; }
   #panel { background:#fff; color:var(--ink); height:38vh; display:flex; flex-direction:column; }
   #top { display:flex; justify-content:space-between; align-items:center; padding:10px 16px; border-bottom:1px solid #e5e7eb; }
   #count { font-size:20px; font-weight:700; }
@@ -33,13 +36,13 @@
 <body>
 <div id="wrap">
   <video id="v" playsinline muted></video>
-  <div id="aim"></div><div id="flash"></div>
+  <canvas id="freeze"></canvas><div id="aim"></div><div id="flash"></div>
   <button id="sound">🔔 한 번 눌러 소리·진동 켜기(시험)</button>
   <div id="zoom"></div>
   <div id="start"><button id="startBtn">화면을 누르면 카메라가 켜집니다</button></div>
 </div>
 <div id="panel">
-  <div id="top"><span id="count">0권</span><button id="clear" style="border:0;background:none;color:#6b7280">모두 지우기</button></div>
+  <div id="top"><span id="count">0권</span><button id="vib">📳 진동</button><button id="clear" style="border:0;background:none;color:#6b7280">모두 지우기</button></div>
   <p id="msg">책 뒤 바코드를 네모 안에 맞춰 주세요(10~20cm 떨어져서). 흐리면 화면을 눌러 초점을 다시 잡으세요. 같은 책은 한 번만 담깁니다.</p>
   <ul id="list"></ul>
   <button id="send" disabled>앱으로 보내기</button>
@@ -74,37 +77,73 @@ $('send').onclick = () => {
   location.href = url;
 };
 
-// 소리·진동: 폰은 사람이 화면을 한 번 누르기 전에는 소리·진동을 막는다 → 첫 터치 때 켜 둠.
-// v6: 소리는 WebAudio + <audio>(WAV 파일을 만들어 재생) 두 길로, 🔔 버튼은 계속 두고 누르면 소리·진동이 되는지 화면에 표시
-let ctx = null, armed = false, au = null;
-function wavBeep() {   // 0.18초 두 음 삑(8kHz 8bit WAV)
-  const sr = 8000, n = Math.floor(sr * 0.22), d = new Uint8Array(44 + n), v = new DataView(d.buffer);
+// 소리: 폰은 사람이 화면을 한 번 누르기 전에는 소리를 막는다 → 첫 터치 때 켜 둠. 재생은 <audio>(소리 파일, 이 폰에서 잘 됨)
+// v7: v5의 두 음 '삐빅'(1320Hz → 1760Hz, 사각파, 지수 감쇠)을 44.1kHz·16bit로 다시 만듦. v6(8kHz·8bit)은 거칠었음
+let ctx = null, au = null;
+function wavBeep() {
+  const sr = 44100, dur = 0.9, n = Math.floor(sr * dur), d = new Uint8Array(44 + n * 2), v = new DataView(d.buffer);
   const w = (o, str) => { for (let i = 0; i < str.length; i++) d[o + i] = str.charCodeAt(i); };
-  w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-  v.setUint32(24, sr, true); v.setUint32(28, sr, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true);
-  for (let i = 0; i < n; i++) { const t = i / sr, f = t < 0.1 ? 1320 : 1760, on = t < 0.09 || (t > 0.11 && t < 0.22); d[44 + i] = on ? (Math.sin(2 * Math.PI * f * t) > 0 ? 220 : 36) : 128; }
-  let b = ''; d.forEach((x) => { b += String.fromCharCode(x); });
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  // 맑은 '딩'(v8): 유리잔·작은 종 같은 사인파 소리. 기본음 + 종 배음(높을수록 빨리 사라짐), 짧은 두 음(낮은 음 살짝 → 높은 음)
+  const P = [[1, 1, 1.0], [2.0, 0.28, 1.8], [2.76, 0.12, 2.6], [5.4, 0.04, 4.0]];   // [배수, 크기, 감쇠 빠르기]
+  const notes = [[1175, 0, 0.35], [1568, 0.07, 1]];   // [음 높이(D6·G6), 시작, 크기]
+  for (let i = 0; i < n; i++) {
+    const t = i / sr; let x = 0;
+    notes.forEach(([f, t0, amp]) => {
+      const u = t - t0; if (u < 0) return;
+      const atk = Math.min(1, u / 0.004);
+      P.forEach(([m, a, k]) => { x += Math.sin(2 * Math.PI * f * m * u) * a * amp * atk * Math.exp(-u * 4.2 * k); });
+    });
+    x *= 0.42 * Math.min(1, (dur - t) / 0.03);   // 끝 딸깍 없앰
+    v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true);
+  }
+  let b = ''; for (let i = 0; i < d.length; i += 4096) b += String.fromCharCode.apply(null, d.subarray(i, i + 4096));
   return 'data:audio/wav;base64,' + btoa(b);
 }
 function arm() {
-  try { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); if (ctx.state === 'suspended') ctx.resume(); } catch (e) {}
-  try { if (!au) { au = new Audio(wavBeep()); au.volume = 1; } } catch (e) {}
-  armed = true;
+  try { if (!au) { au = new Audio(wavBeep()); au.volume = 1; au.load(); } } catch (e) {}
+  if (!au) { try { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); if (ctx.state === 'suspended') ctx.resume(); } catch (e) {} }
 }
-function tone(f, t0, d) { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'square'; o.frequency.value = f; g.gain.setValueAtTime(0.3, ctx.currentTime + t0); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t0 + d); o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t0); o.stop(ctx.currentTime + t0 + d); }
+function tone(f, t0, d) { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine'; o.frequency.value = f; g.gain.setValueAtTime(0.25, ctx.currentTime + t0); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t0 + d); o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t0); o.stop(ctx.currentTime + t0 + d); }
 let lastSnd = '';
 function beep() {
-  let snd = '없음', vib = '지원 안 함';
+  let snd = '없음';
   if (au) { try { au.currentTime = 0; const p = au.play(); snd = '재생'; if (p && p.catch) p.catch((e) => { lastSnd = '막힘(' + e.name + ')'; }); } catch (e) { snd = '오류'; } }
-  else if (ctx) { try { if (ctx.state === 'suspended') ctx.resume(); tone(1320, 0, 0.09); tone(1760, 0.1, 0.12); snd = 'WebAudio ' + ctx.state; } catch (e) { snd = '오류'; } }
-  try { if (navigator.vibrate) vib = navigator.vibrate([90, 50, 90]) ? '보냄' : '막힘'; } catch (e) { vib = '오류'; }
-  $('flash').style.display = 'block'; setTimeout(() => $('flash').style.display = 'none', 200);
-  return { snd, vib };
+  else if (ctx) { try { if (ctx.state === 'suspended') ctx.resume(); tone(1175, 0, 0.25); tone(1568, 0.07, 0.6); snd = 'WebAudio ' + ctx.state; } catch (e) { snd = '오류'; } }
+  $('flash').style.display = 'block'; setTimeout(() => $('flash').style.display = 'none', 250);
+  return snd;
 }
-$('sound').onclick = (e) => {
-  e.stopPropagation(); arm(); lastSnd = ''; const r = beep();
+
+// 진동: 카메라가 켜져 있는 동안 폰이 진동을 막음(카메라 화면을 나가면 진동이 왔음, 2026-12-12 안드로이드).
+// → 읽으면 카메라를 잠깐 끄고(지금 화면은 멈춘 그림으로 덮어 둠) 진동한 뒤 같은 카메라·줌으로 다시 켬. 📳 버튼으로 끄면 카메라를 멈추지 않음
+const VKEY = 'geonhune-scan-vib';
+let VIB = localStorage.getItem(VKEY) !== '0', pausing = false;
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+function vibBtn() { $('vib').textContent = VIB ? '📳 진동 켬' : '📳 진동 끔'; $('vib').classList.toggle('on', VIB); }
+$('vib').onclick = (e) => { e.stopPropagation(); VIB = !VIB; try { localStorage.setItem(VKEY, VIB ? '1' : '0'); } catch (er) {} vibBtn(); if (VIB) buzz().then((r) => { $('msg').textContent = '진동: ' + r; }); };
+function freeze() {
+  const v = $('v'), c = $('freeze');
+  try { if (v.videoWidth) { c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0); c.style.display = 'block'; } } catch (e) {}
+}
+async function buzz() {
+  if (!navigator.vibrate) return '이 폰(브라우저)은 진동을 지원하지 않음';
+  if (pausing) return '…';
+  pausing = true;
+  const cam = !!stream;
+  try {
+    if (cam) { freeze(); stopCam(); await sleep(80); }
+    const ok = navigator.vibrate(150);
+    await sleep(260);
+    if (cam) await startCam(true);
+    return ok ? (cam ? '보냄(카메라 잠깐 멈춤)' : '보냄') : '막힘(화면을 한 번 누른 뒤 다시)';
+  } finally { pausing = false; setTimeout(() => { $('freeze').style.display = 'none'; }, 120); }
+}
+$('sound').onclick = async (e) => {
+  e.stopPropagation(); arm(); lastSnd = ''; const snd = beep();
   $('sound').textContent = '🔔 시험';
-  setTimeout(() => { $('msg').textContent = `소리: ${lastSnd || r.snd} · 진동: ${r.vib}` + (r.vib === '막힘' || r.vib === '지원 안 함' ? ' (무음·방해금지·절전 모드면 진동이 막혀요)' : '') + ' · 소리가 작으면 음량 버튼(미디어 음량)을 올려 주세요'; }, 400);
+  const vib = VIB ? await buzz() : '꺼 둠(📳 버튼)';
+  setTimeout(() => { $('msg').textContent = `소리: ${lastSnd || snd} · 진동: ${vib} · 소리가 작으면 음량 버튼(미디어 음량)을 올려 주세요. 진동이 안 오면 폰 설정 > 소리 및 진동 > 진동 세기 > 미디어를 올려 보세요`; }, 300);
 };
 let lastCode = '', lastAt = 0;
 function got(raw) {
@@ -115,11 +154,12 @@ function got(raw) {
   lastCode = isbn; lastAt = now;
   if (list.includes(isbn)) { $('msg').textContent = isbn + ' 은 이미 담겨 있습니다'; return; }
   list.push(isbn); save(); beep(); $('msg').textContent = isbn + ' 담음';
+  if (VIB) buzz();
 }
 
 // 초점: ① 뒤쪽 '기본' 카메라(초광각·망원은 가까운 책에 초점이 안 맞음)를 고르고 ② 해상도를 높이고 ③ 연속 자동 초점을 켜고
 // ④ 확대(줌)가 되면 2배로 → 책을 조금 떨어뜨려도(초점 가능 거리) 바코드가 크게 보임 ⑤ 화면을 누르면 초점 다시 잡기
-let track = null;
+let track = null, stream = null, devId = '', zoomSel = 0, camGen = 0, det = null, zr = null;
 async function pickBack() {
   try {
     const ds = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
@@ -128,23 +168,31 @@ async function pickBack() {
     return main ? main.deviceId : '';
   } catch (e) { return ''; }
 }
-async function openStream() {
+async function openStream(quick) {
   const base = { width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] };
-  let s = await navigator.mediaDevices.getUserMedia({ video: Object.assign({ facingMode: { ideal: 'environment' } }, base), audio: false });
-  const id = await pickBack();   // 권한을 받은 뒤라야 카메라 이름이 보임
-  const cur = s.getVideoTracks()[0].getSettings().deviceId;
-  if (id && cur && id !== cur) {
-    try { const s2 = await navigator.mediaDevices.getUserMedia({ video: Object.assign({ deviceId: { exact: id } }, base), audio: false }); s.getTracks().forEach((t) => t.stop()); s = s2; } catch (e) {}
+  const gum = (c) => navigator.mediaDevices.getUserMedia({ video: Object.assign(c, base), audio: false });
+  let s = null;
+  if (quick && devId) { try { s = await gum({ deviceId: { exact: devId } }); } catch (e) { s = null; } }   // 다시 켤 때: 고른 카메라 그대로(빠름)
+  if (!s) {
+    s = await gum({ facingMode: { ideal: 'environment' } });
+    const id = await pickBack();   // 권한을 받은 뒤라야 카메라 이름이 보임
+    const cur = s.getVideoTracks()[0].getSettings().deviceId;
+    if (id && cur && id !== cur) {
+      try { const s2 = await gum({ deviceId: { exact: id } }); s.getTracks().forEach((t) => t.stop()); s = s2; } catch (e) {}
+    }
+    devId = s.getVideoTracks()[0].getSettings().deviceId || id || '';
   }
   track = s.getVideoTracks()[0];
   const cap = track.getCapabilities ? track.getCapabilities() : {};
   try { if (cap.focusMode && cap.focusMode.indexOf('continuous') >= 0) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
   if (cap.zoom && cap.zoom.max >= 1.5) {
     const zs = [1, 1.5, 2, 3].filter((z) => z >= cap.zoom.min && z <= cap.zoom.max);
-    const setZ = async (z) => { try { await track.applyConstraints({ advanced: [{ zoom: z }] }); } catch (e) {} $('zoom').querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.z === z)); };
-    $('zoom').innerHTML = zs.map((z) => `<button data-z="${z}">${z}x</button>`).join(''); $('zoom').style.display = 'flex';
-    $('zoom').onclick = (e) => { e.stopPropagation(); const b = e.target.closest('[data-z]'); if (b) setZ(+b.dataset.z); };
-    setZ(zs.indexOf(2) >= 0 ? 2 : zs[zs.length - 1]);
+    const setZ = async (z) => { zoomSel = z; try { await track.applyConstraints({ advanced: [{ zoom: z }] }); } catch (e) {} $('zoom').querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.z === z)); };
+    if (!$('zoom').children.length) {
+      $('zoom').innerHTML = zs.map((z) => `<button data-z="${z}">${z}x</button>`).join(''); $('zoom').style.display = 'flex';
+      $('zoom').onclick = (e) => { e.stopPropagation(); const b = e.target.closest('[data-z]'); if (b) setZ(+b.dataset.z); };
+    }
+    await setZ(zoomSel && zs.indexOf(zoomSel) >= 0 ? zoomSel : zs.indexOf(2) >= 0 ? 2 : zs[zs.length - 1]);
   }
   return s;
 }
@@ -153,39 +201,46 @@ async function refocus() {
   const fm = track.getCapabilities().focusMode || [];
   try {
     if (fm.indexOf('single-shot') >= 0) await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] });
-    if (fm.indexOf('continuous') >= 0) setTimeout(() => track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}), 1200);
+    if (fm.indexOf('continuous') >= 0) setTimeout(() => track && track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}), 1200);
   } catch (e) {}
 }
-async function startCam() {
+function stopCam() {
+  camGen++;   // 돌던 판독 반복을 멈춤
+  try { if (zr) zr.reset(); } catch (e) {}
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null; track = null;
+}
+async function startCam(quiet) {
   $('start').style.display = 'none';
-  const v = $('v');
+  const v = $('v'), gen = ++camGen;
   try {
-    const s = await openStream();
+    const s = await openStream(quiet);
+    if (gen !== camGen) { s.getTracks().forEach((t) => t.stop()); return; }
+    stream = s;
     if ('BarcodeDetector' in window) {
       v.srcObject = s; await v.play();
-      const det = new BarcodeDetector({ formats: ['ean_13'] });
-      const loop = async () => { try { (await det.detect(v)).forEach((b) => got(b.rawValue)); } catch (e) {} setTimeout(loop, 150); };
-      loop(); $('msg').textContent += ' (판독기: 기본)';
+      det = det || new BarcodeDetector({ formats: ['ean_13'] });
+      const loop = async () => { if (gen !== camGen) return; try { (await det.detect(v)).forEach((b) => got(b.rawValue)); } catch (e) {} setTimeout(loop, 150); };
+      loop(); if (!quiet) $('msg').textContent += ' (판독기: 기본)';
     } else {
-      const hints = new Map(); hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13]); hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
-      const r = new ZXing.BrowserMultiFormatReader(hints, 150);
-      r.decodeFromStream(s, v, (res) => { if (res) got(res.getText()); });
-      $('msg').textContent += ' (판독기: ZXing)';
+      if (!zr) { const hints = new Map(); hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13]); hints.set(ZXing.DecodeHintType.TRY_HARDER, true); zr = new ZXing.BrowserMultiFormatReader(hints, 150); }
+      zr.decodeFromStream(s, v, (res) => { if (res && gen === camGen) got(res.getText()); });
+      if (!quiet) $('msg').textContent += ' (판독기: ZXing)';
     }
-    const st = track.getSettings ? track.getSettings() : {};
-    $('msg').textContent += ` · ${st.width || '?'}×${st.height || '?'}${st.focusMode ? ' · 초점 ' + st.focusMode : ''}`;
+    if (!quiet) { const st = track.getSettings ? track.getSettings() : {}; $('msg').textContent += ` · ${st.width || '?'}×${st.height || '?'}${st.focusMode ? ' · 초점 ' + st.focusMode : ''}`; }
   } catch (e) {
+    if (gen !== camGen) return;
     $('msg').textContent = '카메라를 열 수 없습니다: ' + e.name + ' ' + e.message;
     $('start').style.display = 'flex';
   }
 }
 $('wrap').addEventListener('click', () => { arm(); refocus(); });
-$('startBtn').onclick = startCam;
-render();
+$('startBtn').onclick = () => startCam();
+render(); vibBtn();
 if (!RET_OK) $('msg').textContent = '앱의 [바코드 연속 스캔] 버튼으로 들어와야 결과를 보낼 수 있습니다. (받은 돌아갈 주소: ' + (RET ? RET.slice(0, 90) : '없음') + ')';
 else startCam();   // 열자마자 카메라 켜기(처음 한 번은 카메라 허용을 물음)
 // 폰이 '누르기 전 카메라'를 막으면: 버튼이 아니라 화면 아무 곳이나 처음 누를 때 바로 켬
-document.addEventListener('pointerdown', function once() { arm(); if (!$('v').srcObject && RET_OK) startCam(); }, { once: true });
+document.addEventListener('pointerdown', function once() { arm(); if (!stream && !pausing && RET_OK) startCam(); }, { once: true });
 </script>
 </body>
 </html>
