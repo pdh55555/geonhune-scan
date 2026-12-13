@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>바코드 연속 스캔 v14</title>
+<title>바코드 연속 스캔 v15</title>
 <style>
   :root { --ink:#111827; --sub:#6b7280; --pri:#2563eb; --ok:#15803d; }
   * { box-sizing:border-box; }
@@ -116,7 +116,7 @@ function beep() {
 
 // 진동: 카메라가 켜져 있는 동안 폰이 진동을 막음(카메라 화면을 나가면 진동이 왔음, 2026-12-12 안드로이드).
 // → 읽으면 카메라를 잠깐 끄고(지금 화면은 멈춘 그림으로 덮어 둠) 진동한 뒤 같은 카메라·줌으로 다시 켬. 📳 버튼으로 끄면 카메라를 멈추지 않음
-const VKEY = 'geonhune-scan-vib', VWAIT = 400, VLOG = [];
+const VKEY = 'geonhune-scan-vib', VWAIT = 600, VLOG = [];   // v15: 카메라를 끈 뒤 진동까지 400 → 600ms
 let vibN = 0, vibMore = false;   // 진동 번호(화면에 보임), 진동 중에 또 담으면 이어서 한 번 더
 let VIB = localStorage.getItem(VKEY) !== '0', pausing = false;
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -169,39 +169,54 @@ function got(raw) {
 // 초점: ① 뒤쪽 '기본' 카메라(초광각·망원은 가까운 책에 초점이 안 맞음)를 고르고 ② 해상도를 높이고 ③ 연속 자동 초점을 켜고
 // ④ 확대(줌)가 되면 2배로 → 책을 조금 떨어뜨려도(초점 가능 거리) 바코드가 크게 보임 ⑤ 화면을 누르면 초점 다시 잡기
 let track = null, stream = null, devId = '', zoomSel = 0, camGen = 0, det = null, zr = null;
-const CKEY = 'geonhune-scan-cam', DKEY = 'geonhune-scan-dev';
-// v10: 카메라 고르기·초점 거리 단추 없앰(뒤 '카메라 0' + 자동 초점이 가장 좋음). 예전에 고른 값은 지움
-try { localStorage.removeItem(CKEY); localStorage.removeItem('geonhune-scan-focus'); } catch (e) {}
-async function pickBack() {
+// v15 카메라(원인과 고침) — 폰을 흉내 낸 시험판에서 사용자가 본 그대로 재현됨:
+//   안드로이드는 카메라를 한 번에 한 대만 연다. 처음 '뒤 카메라'로 열리는 것은 카메라 2(초광각, 고정 초점 → 1m쯤에 멈춘 듯 흐림)인데,
+//   예전 코드는 카메라 2를 켜 둔 채 카메라 0을 열려다 실패하고 조용히 카메라 2로 남았다(v5~v11). v12는 그 카메라 2를 '기억'까지 해서
+//   v13·v14는 처음부터 카메라 2를 열었다. v9에서 [카메라 0]을 누르면 됐던 것은 카메라 2를 끈 뒤 카메라 0을 열었기 때문.
+//   이제: 이름으로 카메라 0을 찾고, 지금 카메라가 아니면 끄고 기다렸다가 카메라 0만 연다. 기억은 열린 카메라 이름까지 맞을 때만
+const C0KEY = 'geonhune-scan-cam0';
+try { ['geonhune-scan-cam', 'geonhune-scan-dev', 'geonhune-scan-focus'].forEach((k) => localStorage.removeItem(k)); } catch (e) {}   // 예전 것(v12~14가 잘못 기억한 카메라 2 포함) 지움
+let cam0 = (() => { try { const o = JSON.parse(localStorage.getItem(C0KEY) || 'null'); return o && o.id && o.label ? o : null; } catch (e) { return null; } })();
+async function findCam0() {   // 권한을 받은 뒤라야 카메라 이름이 보임
   try {
-    const ds = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    const ds = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput' && d.label);
     const back = ds.filter((d) => /back|rear|후면|environment/i.test(d.label));
-    const main = back.find((d) => /\b0\b|camera2 0/i.test(d.label)) || back.find((d) => !/wide|ultra|tele|광각|망원/i.test(d.label)) || back[0];
-    return main ? { id: main.deviceId, label: main.label } : {};
-  } catch (e) { return {}; }
+    const m = back.find((d) => /\b0\b|camera2 0/i.test(d.label)) || back.find((d) => !/wide|ultra|tele|광각|망원/i.test(d.label)) || back[0];
+    return m ? { id: m.deviceId, label: m.label } : null;
+  } catch (e) { return null; }
 }
-async function openStream(quick) {
+async function openStream() {
   const base = { width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] };
   const gum = (c) => navigator.mediaDevices.getUserMedia({ video: Object.assign(c, base), audio: false });
-  let s = null;
-  if (!devId) { try { devId = localStorage.getItem(DKEY) || ''; } catch (e) { devId = ''; } }   // v12: 지난번 '카메라 0'으로 바로
-  if (devId) { try { s = await gum({ deviceId: { exact: devId } }); } catch (e) { s = null; devId = ''; } }
-  if (!s) {
-    s = await gum({ facingMode: { ideal: 'environment' } });
-    const m = await pickBack();   // 권한을 받은 뒤라야 카메라 이름이 보임
-    const tr = s.getVideoTracks()[0], cur = tr.getSettings().deviceId || '';
-    // v12: 열린 카메라가 '카메라 0'이 아니면 다시 엶. 전에는 폰이 열린 카메라 번호(deviceId)를 알려 주지 않으면 그대로 둬서
-    //      초점이 안 잡히는 '카메라 2'로 남았음(v9에서 카메라 0을 직접 누르면 됐던 이유)
-    // v13: 먼저 연 카메라를 완전히 끈 뒤에 카메라 0을 엶. 전에는 두 카메라를 잠깐 함께 열어서 카메라 0의 자동 초점이 멈춰 있었음
-    //      (v9에서 '카메라 0'을 누르면 됐던 것은 끄고 0.25초 뒤 카메라 0만 열었기 때문)
-    if (m.id && cur !== m.id && tr.label !== m.label) {
-      s.getTracks().forEach((t) => t.stop());
-      await sleep(300);
-      try { s = await gum({ deviceId: { exact: m.id } }); } catch (e) { s = await gum({ facingMode: { ideal: 'environment' } }); }
+  const isCam0 = (st) => !!(cam0 && st && st.getVideoTracks()[0] && st.getVideoTracks()[0].label === cam0.label);
+  const off = async (st) => { st.getTracks().forEach((t) => t.stop()); await sleep(400); };   // 끄고 카메라가 다 닫힐 때까지 기다림
+  const open0 = async () => {   // 아직 닫히는 중이라 막히면 0.5초씩 기다리며 4번까지. 없는 카메라면 바로 그만
+    for (let i = 0; i < 4; i++) {
+      try { return await gum({ deviceId: { exact: cam0.id } }); }
+      catch (e) { if (!/NotReadable|Abort|TrackStart/i.test(e.name)) return null; await sleep(500); }
     }
-    devId = s.getVideoTracks()[0].getSettings().deviceId || (s.getVideoTracks()[0].label === m.label ? m.id : '') || '';
-    try { if (devId) localStorage.setItem(DKEY, devId); } catch (e) {}
+    return null;
+  };
+  let s = null;
+  if (cam0) {   // ① 기억한 카메라 0으로 바로(스캔 뒤 다시 켤 때도). 이름이 다르면 버리고 ②로
+    s = await open0();
+    if (s && !isCam0(s)) { await off(s); s = null; }
+    if (!s) cam0 = null;
   }
+  if (!s) {   // ② 아무 뒤 카메라로 열어 권한 받기 → 이름으로 카메라 0 찾기 → 지금 것이 아니면 끄고 기다린 뒤 카메라 0만
+    s = await gum({ facingMode: { ideal: 'environment' } });
+    const c0 = await findCam0();
+    if (c0) {
+      cam0 = c0;
+      if (!isCam0(s)) {
+        await off(s);
+        s = await open0();
+        if (!s) { cam0 = null; s = await gum({ facingMode: { ideal: 'environment' } }); }   // 끝내 못 열면 예전 카메라라도
+      }
+      if (isCam0(s)) { try { localStorage.setItem(C0KEY, JSON.stringify(cam0)); } catch (e) {} }
+    }
+  }
+  devId = s.getVideoTracks()[0].getSettings().deviceId || '';
   track = s.getVideoTracks()[0];
   const cap = track.getCapabilities ? track.getCapabilities() : {};
   if (cap.zoom && cap.zoom.max >= 1.5) {
@@ -241,11 +256,18 @@ function stopCam() {
   if (stream) stream.getTracks().forEach((t) => t.stop());
   stream = null; track = null;
 }
-async function startCam(quiet) {
+// v15: 카메라를 여는 중(끄고 기다렸다 카메라 0을 여는 1~2초)에는 또 열지 않음. 두 번 겹쳐 열면 서로 막혀 카메라 2로 남을 수 있음
+let opening = null;
+function startCam(quiet) {
+  if (opening) return opening;
+  opening = startCam0(quiet).finally(() => { opening = null; });
+  return opening;
+}
+async function startCam0(quiet) {
   $('start').style.display = 'none';
   const v = $('v'), gen = ++camGen;
   try {
-    const s = await openStream(quiet);
+    const s = await openStream();
     if (gen !== camGen) { s.getTracks().forEach((t) => t.stop()); return; }
     stream = s;
     if ('BarcodeDetector' in window) {
@@ -272,7 +294,7 @@ render(); vibBtn();
 if (!RET_OK) $('msg').textContent = '앱의 [바코드 연속 스캔] 버튼으로 들어와야 결과를 보낼 수 있습니다. (받은 돌아갈 주소: ' + (RET ? RET.slice(0, 90) : '없음') + ')';
 else startCam();   // 열자마자 카메라 켜기(처음 한 번은 카메라 허용을 물음)
 // 폰이 '누르기 전 카메라'를 막으면: 버튼이 아니라 화면 아무 곳이나 처음 누를 때 바로 켬
-document.addEventListener('pointerdown', function once() { arm(); if (!stream && !pausing && RET_OK) startCam(); }, { once: true });
+document.addEventListener('pointerdown', function once() { arm(); if (!stream && !pausing && !opening && RET_OK) startCam(); }, { once: true });
 </script>
 </body>
 </html>
