@@ -30,6 +30,9 @@
   #zoom { z-index:5; position:absolute; right:10px; top:10px; display:none; gap:6px; }
   #zoom button { background:rgba(0,0,0,.55); color:#fff; border:1px solid rgba(255,255,255,.6); border-radius:16px; padding:6px 10px; font-size:14px; }
   #zoom button.on { background:#2563eb; border-color:#2563eb; }
+  #focus { z-index:5; position:absolute; left:10px; top:10px; display:none; gap:6px; flex-wrap:wrap; max-width:60%; }
+  #focus button { background:rgba(0,0,0,.55); color:#fff; border:1px solid rgba(255,255,255,.6); border-radius:16px; padding:6px 10px; font-size:14px; }
+  #focus button.on { background:#16a34a; border-color:#16a34a; }
   #start button { min-height:56px; padding:0 28px; border:0; border-radius:12px; background:var(--pri); color:#fff; font-size:18px; }
 </style>
 </head>
@@ -39,6 +42,7 @@
   <canvas id="freeze"></canvas><div id="aim"></div><div id="flash"></div>
   <button id="sound">🔔 한 번 눌러 소리·진동 켜기(시험)</button>
   <div id="zoom"></div>
+  <div id="focus"></div>
   <div id="start"><button id="startBtn">화면을 누르면 카메라가 켜집니다</button></div>
 </div>
 <div id="panel">
@@ -132,9 +136,9 @@ async function buzz() {
   pausing = true;
   const cam = !!stream;
   try {
-    if (cam) { freeze(); stopCam(); await sleep(80); }
-    const ok = navigator.vibrate(150);
-    await sleep(260);
+    if (cam) { freeze(); stopCam(); await sleep(220); }   // v8: 80 → 220ms(카메라가 다 꺼진 뒤 진동해야 묻히지 않음, S22)
+    const ok = navigator.vibrate(160);
+    await sleep(300);
     if (cam) await startCam(true);
     return ok ? (cam ? '보냄(카메라 잠깐 멈춤)' : '보냄') : '막힘(화면을 한 번 누른 뒤 다시)';
   } finally { pausing = false; setTimeout(() => { $('freeze').style.display = 'none'; }, 120); }
@@ -184,7 +188,7 @@ async function openStream(quick) {
   }
   track = s.getVideoTracks()[0];
   const cap = track.getCapabilities ? track.getCapabilities() : {};
-  try { if (cap.focusMode && cap.focusMode.indexOf('continuous') >= 0) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
+  await applyFocus(cap);
   if (cap.zoom && cap.zoom.max >= 1.5) {
     const zs = [1, 1.5, 2, 3].filter((z) => z >= cap.zoom.min && z <= cap.zoom.max);
     const setZ = async (z) => { zoomSel = z; try { await track.applyConstraints({ advanced: [{ zoom: z }] }); } catch (e) {} $('zoom').querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.z === z)); };
@@ -196,7 +200,29 @@ async function openStream(quick) {
   }
   return s;
 }
+// v8 초점 고르기: 자동 초점이 먼 곳(1m 안팎)에 머무는 폰이 있어, 초점 거리를 직접 고를 수 있게(폰이 지원할 때만 보임). 고른 것은 기억
+const FKEY = 'geonhune-scan-focus';
+let focusSel = (() => { try { return localStorage.getItem(FKEY) || 'near'; } catch (e) { return 'near'; } })();
+async function applyFocus(cap) {
+  cap = cap || (track && track.getCapabilities ? track.getCapabilities() : {});
+  const fm = cap.focusMode || [], fd = cap.focusDistance;
+  const manual = fm.indexOf('manual') >= 0 && fd && fd.max > fd.min;
+  const opts = [['auto', '자동']].concat(manual ? [[0.2, '20cm'], [0.3, '30cm'], [0.5, '50cm']].filter(([d]) => d >= fd.min && d <= fd.max * 1.01 || d === 0.3).map(([d, t]) => ['m' + d, t]) : []);
+  if (focusSel === 'near') focusSel = manual ? 'm0.3' : 'auto';
+  if (!opts.some((o) => o[0] === focusSel)) focusSel = 'auto';
+  if (manual) {
+    const box = $('focus');
+    box.innerHTML = '<button disabled style="opacity:.8">초점</button>' + opts.map(([k, t]) => `<button data-f="${k}" class="${k === focusSel ? 'on' : ''}">${t}</button>`).join('');
+    box.style.display = 'flex';
+    box.onclick = (e) => { e.stopPropagation(); const b = e.target.closest('[data-f]'); if (!b) return; focusSel = b.dataset.f; try { localStorage.setItem(FKEY, focusSel); } catch (er) {} applyFocus(); };
+  }
+  try {
+    if (focusSel === 'auto') { if (fm.indexOf('continuous') >= 0) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); }
+    else { const d = Math.min(fd.max, Math.max(fd.min, +focusSel.slice(1))); await track.applyConstraints({ advanced: [{ focusMode: 'manual', focusDistance: d }] }); }
+  } catch (e) { $('msg').textContent = '초점 바꾸기 실패: ' + e.name; }
+}
 async function refocus() {
+  if (focusSel !== 'auto') return;   // 거리를 고른 때는 화면을 눌러도 그대로
   if (!track || !track.getCapabilities) return;
   const fm = track.getCapabilities().focusMode || [];
   try {
@@ -227,7 +253,7 @@ async function startCam(quiet) {
       zr.decodeFromStream(s, v, (res) => { if (res && gen === camGen) got(res.getText()); });
       if (!quiet) $('msg').textContent += ' (판독기: ZXing)';
     }
-    if (!quiet) { const st = track.getSettings ? track.getSettings() : {}; $('msg').textContent += ` · ${st.width || '?'}×${st.height || '?'}${st.focusMode ? ' · 초점 ' + st.focusMode : ''}`; }
+    if (!quiet) { const st = track.getSettings ? track.getSettings() : {}; $('msg').textContent += ` · ${st.width || '?'}×${st.height || '?'}${st.focusMode ? ' · 초점 ' + st.focusMode + (st.focusDistance ? ' ' + Math.round(st.focusDistance * 100) + 'cm' : '') : ''}`; }
   } catch (e) {
     if (gen !== camGen) return;
     $('msg').textContent = '카메라를 열 수 없습니다: ' + e.name + ' ' + e.message;
